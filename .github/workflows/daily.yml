@@ -1,0 +1,49 @@
+name: daily-update
+on:
+  schedule:
+    - cron: "0 6 * * 1-5"       # 台灣時間每天 14:00(收盤資料)
+    - cron: "40 6 * * 1-5"      # 14:40 補跑，交易所資料可能較晚公布
+    - cron: "0 8 * * 1-5"     # 台灣時間 16:00
+    - cron: "30 10 * * 1-5"   # 18:30 再跑一次補漏
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: daily-update
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python main.py
+      - name: 儲存歷史資料
+        if: always()
+        continue-on-error: true    # 存檔失敗也照常發布網頁
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f data/closes.json.gz ]; then
+            git add data/closes.json.gz
+            if ! git diff --cached --quiet; then
+              git commit -m "更新收盤資料"
+              for i in 1 2 3; do
+                git pull --rebase --autostash && git push && break
+                sleep 10
+              done
+            fi
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
