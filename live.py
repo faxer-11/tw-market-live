@@ -62,8 +62,6 @@ def snapshot(base, prev_q, industry, sub, quotes, seen, today):
         if y:
             r["chg"] = round(r["price"] - y, 2)
             r["chgp"] = round(100 * r["chg"] / y, 2)
-            if r["wp"] is not None:
-                r["p4"] = round(r["wp"] - r["chgp"], 2)
     return data
 
 def publish(data):

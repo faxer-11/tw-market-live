@@ -118,9 +118,12 @@ def build(cache, today_q, prev_q, industry, sub, closed=False):
         chgp = 100 * (now / last - 1)
         wp = 100 * (now / base - 1) if base else None
         pv = prev_q[c][1] if c in prev_q else 0
+        closes = [cache[k][c] for k in days if c in cache[k]]           # 該股各交易日收盤(末筆＝目前價)
+        mp = 100 * (now / closes[-21] - 1) if len(closes) > 20 else None   # 近20個交易日
+        qp = 100 * (now / closes[-61] - 1) if len(closes) > 60 else None   # 近60個交易日
         rows.append(dict(
             name=today_q[c][0], code=c, price=now, chg=round(now - last, 2), chgp=round(chgp, 2),
-            wp=None if wp is None else round(wp, 2), p4=None if wp is None else round(wp - chgp, 2),
+            wp=None if wp is None else round(wp, 2), mp=None if mp is None else round(mp, 2), qp=None if qp is None else round(qp, 2),
             vol=round(vol / 1000), vr=round(vol / pv, 2) if pv else None,
             ind=f"{mkt}-{industry.get(c, '')}", sub=sub.get(c, ""), prank=rp[c],
             dd=round(dd, 1), dw=round(dw, 1), dh=round(dh, 1)))
@@ -231,7 +234,7 @@ a{color:#7cc4ff;margin-right:14px}h1{font-size:1.25rem;margin:10px 0}
 button,input{background:#0c1d3f;color:#e6ecf7;border:1px solid #3a5a93;border-radius:16px;padding:6px 14px;margin:0 6px 8px 0}
 button.on{background:#1668c7}.s{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}
 th,td{padding:5px 8px;border-bottom:1px solid #1d3358;text-align:right}th{cursor:pointer;color:#a9bbdc;background:#102650}
-td:nth-child(1),td:nth-child(10),td:nth-child(11),th:nth-child(1),th:nth-child(10),th:nth-child(11){text-align:left}
+td:nth-child(1),td:nth-child(11),td:nth-child(12),th:nth-child(1),th:nth-child(11),th:nth-child(12){text-align:left}
 tr.fav{background:#4a3c12}.hot{background:#b3262e;color:#fff}.vr{background:#c99400;color:#fff}.star{cursor:pointer}.y{color:#ffd21f}
 </style></head><body>
 <h1>台股即時戰情室</h1>
@@ -241,7 +244,7 @@ tr.fav{background:#4a3c12}.hot{background:#b3262e;color:#fff}.vr{background:#c99
 <div class="s"><table><thead><tr id="h"></tr></thead><tbody id="b"></tbody></table></div>
 <p><small>名單：當日成交值（成交價×成交量（張）×1000）前300名，且距日上軌介於-11%～6%、距周上軌介於-11%～10%、距60日高介於-10%～10%（皆不含端點）；每次更新重新計算。
 上軌＝20期均值＋2倍標準差（含當日價格）；60日高不含當日。<br><span class="y">★</span>＝漲幅&gt;3% 且周漲幅&lt;20% 且昨量比&gt;1；點星星可標記自選（整列底色）。上軌＝20期均值＋2倍標準差；60日高不含基準日。交易日的基準日為前一交易日；
-指數卡片取自Yahoo奇摩股市；前四日＝周漲幅－今日漲幅；類股漲幅為成分股簡單平均。價格未做除權息還原。
+指數卡片取自Yahoo奇摩股市；月漲幅＝近20個交易日漲幅，季漲幅＝近60個交易日漲幅；類股漲幅為成分股簡單平均。價格未做除權息還原。
 資料來源：臺灣證券交易所、證券櫃檯買賣中心、臺灣期貨交易所。非投資建議。</small></p>
 <script>
 let D=__DATA__; const REPO="__REPO__", $=id=>document.getElementById(id);
@@ -258,7 +261,7 @@ h+=`<div class="card">市場概況－漲跌家數`+[["市","上市"],["櫃","上
 h+=`<div class="card">前五大漲幅類股<div style="display:flex;gap:18px">`+[["市","上市"],["櫃","上櫃"]].map(([k,n])=>`<div style="flex:1"><p>${n}</p>${D.sector[k].map(([s,v])=>`<div style="display:flex;justify-content:space-between"><span>${esc(s)}</span><span class="${cls(v)}">${sg(v)}%</span></div>`).join("")}</div>`).join("")+`</div></div>`;
 $("cards").innerHTML=h;
 }
-const COL=[["name","商品"],["code","代碼"],["price","成交"],["chg","漲跌"],["chgp","漲幅%"],["wp","周漲幅%"],["p4","前四日%"],["vol","成交量(張)"],["vr","昨量比"],["ind","類股"],["sub","細產業"],["prank","成交值排名"],["dd","距日上軌%"],["dw","距周上軌%"],["dh","距60日高%"]];
+const COL=[["name","商品"],["code","代碼"],["price","成交"],["chg","漲跌"],["chgp","漲幅%"],["wp","周漲幅%"],["mp","月漲幅%"],["qp","季漲幅%"],["vol","成交量(張)"],["vr","昨量比"],["ind","類股"],["sub","細產業"],["prank","成交值排名"],["dd","距日上軌%"],["dw","距周上軌%"],["dh","距60日高%"]];
 const MIN={chgp:3,vol:3000,vr:0.5}, on=new Set(); let key="prank",dir=1,fav=new Set();
 try{fav=new Set(JSON.parse(localStorage.getItem("fav")||"[]"))}catch(e){}
 const hit=r=>r.chgp>3&&r.wp!=null&&r.wp<20&&r.vr!=null&&r.vr>1;
@@ -266,7 +269,7 @@ function draw(){const q=$("q").value.trim();
  const rows=D.rows.filter(r=>[...on].every(f=>r[f]>MIN[f])&&(!q||r.code.includes(q)||r.name.includes(q)))
   .sort((a,b)=>dir*(typeof a[key]=="string"?a[key].localeCompare(b[key],"zh-Hant"):(a[key]??-1e9)-(b[key]??-1e9)));
  $("h").innerHTML=COL.map(([k,n])=>`<th data-k="${k}">${n}${k==key?(dir>0?" ▲":" ▼"):""}</th>`).join("");
- $("b").innerHTML=rows.map(r=>`<tr class="${fav.has(r.code)?"fav":""}"><td><span class="star${hit(r)?" y":""}" data-c="${r.code}">${hit(r)||fav.has(r.code)?"★":"☆"}</span> ${esc(r.name)}</td><td>${r.code}</td><td>${fm(r.price)}</td><td class="${cls(r.chg)}">${sg(r.chg)}</td><td class="${r.chgp>3?"hot":cls(r.chgp)}">${sg(r.chgp)}</td><td class="${cls(r.wp)}">${sg(r.wp)}</td><td class="${cls(r.p4)}">${sg(r.p4)}</td><td>${fm(r.vol)}</td><td class="${r.vr>=2?"vr":""}">${r.vr??"-"}</td><td>${esc(r.ind)}</td><td>${esc(r.sub)}</td><td>${r.prank}</td><td>${r.dd.toFixed(1)}</td><td>${r.dw.toFixed(1)}</td><td>${r.dh.toFixed(1)}</td></tr>`).join("")||`<tr><td colspan="15">沒有符合條件的股票</td></tr>`}
+ $("b").innerHTML=rows.map(r=>`<tr class="${fav.has(r.code)?"fav":""}"><td><span class="star${hit(r)?" y":""}" data-c="${r.code}">${hit(r)||fav.has(r.code)?"★":"☆"}</span> ${esc(r.name)}</td><td>${r.code}</td><td>${fm(r.price)}</td><td class="${cls(r.chg)}">${sg(r.chg)}</td><td class="${r.chgp>3?"hot":cls(r.chgp)}">${sg(r.chgp)}</td><td class="${cls(r.wp)}">${sg(r.wp)}</td><td class="${cls(r.mp)}">${sg(r.mp)}</td><td class="${cls(r.qp)}">${sg(r.qp)}</td><td>${fm(r.vol)}</td><td class="${r.vr>=2?"vr":""}">${r.vr??"-"}</td><td>${esc(r.ind)}</td><td>${esc(r.sub)}</td><td>${r.prank}</td><td>${r.dd.toFixed(1)}</td><td>${r.dw.toFixed(1)}</td><td>${r.dh.toFixed(1)}</td></tr>`).join("")||`<tr><td colspan="16">沒有符合條件的股票</td></tr>`}
 document.addEventListener("click",e=>{const t=e.target,d=t.dataset;
  if(d.k){dir=key==d.k?-dir:1;key=d.k}else if(d.f){on.has(d.f)?on.delete(d.f):on.add(d.f);t.classList.toggle("on")}
  else if(d.c){fav.has(d.c)?fav.delete(d.c):fav.add(d.c);try{localStorage.setItem("fav",JSON.stringify([...fav]))}catch(x){}}else return;draw()});
