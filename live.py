@@ -14,23 +14,37 @@ def slots(day):
         t += timedelta(minutes=5 if t < at(10, 0) else 10)
     return out
 
-def fetch_mis(session, channels):
-    """分批抓基本市況報導網站的即時行情。"""
-    out = {}
-    for i in range(0, len(channels), 100):
-        for attempt in range(3):
+def fetch_mis(session, channels, memo=None, budget=180):
+    """分批抓即時行情。逾時就先跳下一批、稍後補抓；仍抓不到的沿用上一次的報價。"""
+    memo = {} if memo is None else memo
+    quotes, done = memo.setdefault("quotes", {}), memo.setdefault("done", {})
+    batches = [tuple(channels[i:i+100]) for i in range(0, len(channels), 100)]
+    pending = sorted(batches, key=lambda b: done.get(b, 0))     # 最久沒更新的先抓
+    end, got = time.monotonic() + budget, 0
+    for attempt in range(3):
+        failed = []
+        for batch in pending:
+            if time.monotonic() > end:
+                failed.append(batch)
+                continue
             try:
-                r = session.get(MIS + "/api/getStockInfo.jsp", timeout=20,
-                                params={"ex_ch": "|".join(channels[i:i+100]), "json": "1", "delay": "0"})
+                r = session.get(MIS + "/api/getStockInfo.jsp", timeout=8,
+                                params={"ex_ch": "|".join(batch), "json": "1", "delay": "0"})
                 r.raise_for_status()
                 for x in r.json().get("msgArray", []):
-                    out[x["c"]] = x
-                break
+                    quotes[x["c"]] = x
+                    got += 1
+                done[batch] = time.monotonic()
             except (requests.RequestException, ValueError, KeyError) as e:
-                print("MIS retry", e, flush=True)
-                time.sleep(10)
-        time.sleep(2.5)
-    return out
+                print("MIS retry", type(e).__name__, flush=True)
+                failed.append(batch)
+            time.sleep(2.5)
+        pending = failed
+        if not pending:
+            break
+    print(f"本輪新抓 {got} 檔，{len(pending)}/{len(batches)} 批未成功", flush=True)
+    memo["got"] = got
+    return dict(quotes)
 
 def last_price(q, previous):
     """成交價；該瞬間無成交時沿用上一筆，再不行用最佳買價。"""
@@ -101,11 +115,14 @@ def run():
     session = requests.Session()
     session.headers["User-Agent"] = "Mozilla/5.0"
     session.get(MIS + "/index.jsp", timeout=20)
-    seen = {}
+    seen, memo = {}, {}
 
     def once():
         now = datetime.now(main.TZ)
-        quotes = fetch_mis(session, channels)
+        quotes = fetch_mis(session, channels, memo)
+        if memo["got"] < len(channels) * 0.25:       # 幾乎沒抓到新資料：不以舊資料冒充最新
+            print(f"{now:%H:%M} 新資料不足，本次不發布", flush=True)
+            return False
         dates = [q.get("d") for q in quotes.values()]
         fresh = dates.count(now.strftime("%Y%m%d"))
         print(f"{now:%H:%M} 取得 {len(quotes)}/{len(channels)} 檔，今日 {fresh} 檔", flush=True)
