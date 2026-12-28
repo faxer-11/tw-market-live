@@ -1,15 +1,15 @@
 name: live-update
 on:
   schedule:
-    - cron: "17 0 * * 1-5"    # 台灣時間 08:17 啟動，程式等到 09:00
-    - cron: "43 0 * * 1-5"    # 備援：前一個沒啟動時接手
+    - cron: "17 22 * * 0-4"    # 台灣時間週一至週五 06:17 啟動，程式等到 09:00
+    - cron: "43 23 * * 0-4"    # 備援 07:43
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
   group: live-update
 jobs:
-  live:
+  morning:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -22,3 +22,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          PART_END: "11:00"   # 更新到 11:00 前
+  afternoon:
+    needs: morning
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python live.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PART_START: "11:00" # 接手 11:00 之後
