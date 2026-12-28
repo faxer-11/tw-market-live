@@ -141,23 +141,30 @@ def build(cache, today_q, prev_q, industry, sub, closed=False):
             u, d = limits(b)
             s["lu"] += a >= u - 1e-6
             s["ld"] += a <= d + 1e-6
-            if industry.get(c):
-                by.setdefault(industry[c], []).append(100 * (a / b - 1))
+            if industry.get(c) and c in SHARES:          # (昨收市值, 現在市值)
+                by.setdefault(industry[c], []).append((SHARES[c] * b, SHARES[c] * a))
         market[m] = s
-        sector[m] = sorted(((n, round(sum(v) / len(v), 2)) for n, v in by.items() if len(v) >= 3),
+        sector[m] = sorted(((n, round(100 * (sum(y for _, y in v) / sum(x for x, _ in v) - 1), 2)) for n, v in by.items() if len(v) >= 3),
                            key=lambda x: -x[1])[:5]
     return dict(date=T, prev=B, rows=rows, market=market, sector=sector)
 
+SHARES = {}          # 代碼 → 已發行股數(類股市值加權用)，由 industries() 填入
+
 def industries(get_json):
     out = {}
-    for url, ck, ik in (("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司代號", "產業別"),
-                        ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O",
-                         "SecuritiesCompanyCode", "SecuritiesIndustryCode")):
+    for url, ck, ik, sk in (("https://openapi.twse.com.tw/v1/opendata/t187ap03_L",
+                             "公司代號", "產業別", "已發行普通股數或TDR原股發行股數"),
+                            ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O",
+                             "SecuritiesCompanyCode", "SecuritiesIndustryCode", "IssueShares")):
         try:
             for r in get_json(url, {}):
-                out[str(r[ck]).strip()] = IND.get(str(r[ik]).strip().zfill(2), "其他")
+                c = str(r[ck]).strip()
+                out[c] = IND.get(str(r[ik]).strip().zfill(2), "其他")
+                n = num(r.get(sk))
+                if n:
+                    SHARES[c] = n
         except Exception as e:
-            print("產業別抓取失敗：", e)
+            print("公司基本資料抓取失敗：", e)
     return out
 
 def sub_industries(paths=("細產業分類.csv", "sub_industry.csv")):
@@ -244,7 +251,7 @@ tr.fav{background:#4a3c12}.hot{background:#b3262e;color:#fff}.vr{background:#c99
 <div class="s"><table><thead><tr id="h"></tr></thead><tbody id="b"></tbody></table></div>
 <p><small>名單：當日成交值（成交價×成交量（張）×1000）前300名，且距日上軌介於-11%～6%、距周上軌介於-11%～10%、距60日高介於-10%～10%（皆不含端點）；每次更新重新計算。
 上軌＝20期均值＋2倍標準差（含當日價格）；60日高不含當日。<br><span class="y">★</span>＝漲幅&gt;3% 且周漲幅&lt;20% 且昨量比&gt;1；點星星可標記自選（整列底色）。上軌＝20期均值＋2倍標準差；60日高不含基準日。交易日的基準日為前一交易日；
-指數卡片取自Yahoo奇摩股市；月漲幅＝近20個交易日漲幅，季漲幅＝近60個交易日漲幅；類股漲幅為成分股簡單平均。價格未做除權息還原。
+指數卡片取自Yahoo奇摩股市；月漲幅＝近20個交易日漲幅，季漲幅＝近60個交易日漲幅；類股漲幅按市值加權（昨收×已發行股數），為自行計算值。價格未做除權息還原。
 資料來源：臺灣證券交易所、證券櫃檯買賣中心、臺灣期貨交易所。非投資建議。</small></p>
 <script>
 let D=__DATA__; const REPO="__REPO__", $=id=>document.getElementById(id);
