@@ -1,5 +1,6 @@
-"""盤中更新：09:00–10:00 每5分鐘、10:00–13:50 每10分鐘，結果推到 live 分支的 live.json。"""
+"""盤中更新：09:00–09:30 每3分鐘、09:30–10:00 每5分鐘、10:00–13:50 每10分鐘，結果推到 live 分支的 live.json。"""
 import json, os, subprocess, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import requests
 import board, main
@@ -11,10 +12,11 @@ def slots(day):
     t, out = at(9, 0), []
     while t <= at(13, 50):
         out.append(t)
-        t += timedelta(minutes=5 if t < at(10, 0) else 10)
+        t += timedelta(minutes=3 if t < at(9, 30) else 5 if t < at(10, 0) else 10)
     return out
 
 TOP_FETCH = 600     # channels 依前日成交值排序；前 600 檔每輪優先抓
+WORKERS = 1         # 同時連線數
 
 def fetch_mis(session, channels, memo=None, budget=150):
     """分批抓即時行情。先抓成交值大的，失敗稍後補抓；仍抓不到的沿用上一次的報價。"""
@@ -27,23 +29,30 @@ def fetch_mis(session, channels, memo=None, budget=150):
     for group in (first, rest):
         pending = group
         for attempt in range(4):
-            failed = []
-            for batch in pending:
+            def one(batch):
                 if time.monotonic() > end:
-                    failed.append(batch)
-                    continue
+                    return batch, None
                 try:
                     r = session.get(MIS + "/api/getStockInfo.jsp", timeout=8,
                                     params={"ex_ch": "|".join(batch), "json": "1", "delay": "0"})
                     r.raise_for_status()
-                    for x in r.json().get("msgArray", []):
-                        quotes[x["c"]] = x
-                        got += 1
-                    done[batch] = time.monotonic()
-                except (requests.RequestException, ValueError, KeyError) as e:
+                    return batch, r.json().get("msgArray", [])
+                except (requests.RequestException, ValueError) as e:
                     print("MIS retry", type(e).__name__, flush=True)
-                    failed.append(batch)
-                time.sleep(2.5)
+                    return batch, None
+                finally:
+                    time.sleep(2.5)
+            failed = []
+            with ThreadPoolExecutor(WORKERS) as pool:
+                for batch, rows in pool.map(one, pending):
+                    if rows is None:
+                        failed.append(batch)
+                        continue
+                    for x in rows:
+                        if "c" in x:
+                            quotes[x["c"]] = x
+                            got += 1
+                    done[batch] = time.monotonic()
             pending = failed
             if not pending:
                 break
@@ -84,6 +93,12 @@ def snapshot(base, prev_q, industry, sub, quotes, seen, today):
             r["chgp"] = round(100 * r["chg"] / y, 2)
     return data
 
+def quick_json(url, params):
+    """指數走勢圖用：只試一次，失敗就略過，不讓整輪更新卡住。"""
+    r = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    r.raise_for_status()
+    return r.json()
+
 def publish(data):
     """live 分支只保留最新一筆。"""
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
@@ -102,7 +117,7 @@ def run():
     now = datetime.now(main.TZ)
     manual = os.environ.get("EVENT") == "workflow_dispatch"
     plan = slots(now)
-    test = manual and (now.weekday() > 4 or not plan[0] <= now <= plan[-1])     # 盤外手動執行＝測試一次
+    test = manual and (now.weekday() > 4 or not plan[0] - timedelta(minutes=45) <= now <= plan[-1])     # 盤外手動執行＝測試一次
     if not test and (now.weekday() > 4 or now > plan[-1] + timedelta(minutes=10)):
         print("非盤中時段，結束")
         return
@@ -122,12 +137,17 @@ def run():
     channels.sort(key=value, reverse=True)
     session = requests.Session()
     session.headers["User-Agent"] = "Mozilla/5.0"
-    session.get(MIS + "/index.jsp", timeout=20)
+    def visit():               # 取得(或更新)網站 cookie；失敗不中斷
+        try:
+            session.get(MIS + "/index.jsp", timeout=20)
+        except requests.RequestException as e:
+            print("MIS 首頁連線失敗", type(e).__name__, flush=True)
+    visit()
     seen, memo = {}, {}
 
     def once():
         now = datetime.now(main.TZ)
-        quotes = fetch_mis(session, channels, memo)
+        quotes = fetch_mis(session, channels, memo, budget=120 if now < plan[0] + timedelta(minutes=30) else 150)
         if memo["got"] < min(len(channels), TOP_FETCH) * 0.5:       # 幾乎沒抓到新資料：不以舊資料冒充最新
             print(f"{now:%H:%M} 新資料不足，本次不發布", flush=True)
             return False
@@ -144,7 +164,7 @@ def run():
             return False
         data = snapshot(base, prev_q, industry, sub, quotes, seen, day)
         data["time"] = f"{now:%H:%M}"
-        data["cards"] = board.index_cards(board.get_text, main.get_json)
+        data["cards"] = board.index_cards(board.get_text, quick_json)
         publish(data)
         print("已發布", len(data["rows"]), "檔", flush=True)
         return True
@@ -155,9 +175,18 @@ def run():
         return
     past = [t for t in plan if t <= datetime.now(main.TZ)]
     pending = past[-1:] + [t for t in plan if t > datetime.now(main.TZ)]
+    # 分兩段接力(單一工作最長6小時)：PART_END 之前、PART_START 之後
+    clock = lambda t: f"{t:%H:%M}"
+    pending = [t for t in pending if os.environ.get("PART_START", "00:00") <= clock(t) < os.environ.get("PART_END", "24:00")]
     ok = 0
     for t in pending:
-        time.sleep(max(0, (t - datetime.now(main.TZ)).total_seconds()))
+        later = [x for x in pending if t < x <= datetime.now(main.TZ)]
+        if later:                      # 上一輪超時：跳過已過期的時間點
+            continue
+        wait = (t - datetime.now(main.TZ)).total_seconds()
+        time.sleep(max(0, wait))
+        if wait > 600:
+            visit()
         try:
             ok += once()
         except Exception as e:
